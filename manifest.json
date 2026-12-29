@@ -1,0 +1,9 @@
+{
+  "name": "Plancia",
+  "short_name": "Plancia",
+  "start_url": "./#/oggi",
+  "display": "standalone",
+  "background_color": "#edf2fa",
+  "theme_color": "#0d2240",
+  "icons": [{ "src": "icona.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

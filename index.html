@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d2240">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Plancia</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icona.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icona.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tel.css">
+</head>
+<body>
+<main id="corpo" class="corpo"></main>
+<nav id="tab" class="tab" hidden>
+  <a href="#/oggi" data-t="oggi"><i></i>Oggi</a>
+  <a href="#/navi" data-t="navi"><i></i>Navi</a>
+  <button id="piu" class="piu" type="button" aria-label="Nuovo to-do"><b>+</b></button>
+  <a href="#/cerca" data-t="cerca"><i></i>Cerca</a>
+  <a href="#/todo" data-t="todo"><i></i>To-do</a>
+</nav>
+<div id="foglio" class="foglio" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="tel.js"></script>
+</body>
+</html>
