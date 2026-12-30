@@ -605,13 +605,17 @@ function ctxPagina() {
 function apriPiu(ctx, verboScelto) {
   ctx = ctx || ctxPagina();
   const st = { rif: ctx.rif, verbo: verboScelto || ctx.verbi[0] || null, libero: "", q: ctx.quando[0], nave: ctx.nave };
+  // data esatta (Michele 30/12/2026): "Un giorno…" apre il calendario del telefono
+  const giornoQ = { k: "giorno", testo: "Un giorno…", scadenza: null, quando: "data" };
   const f = $("foglio");
   const chiudi = () => { f.hidden = true; f.replaceChildren(); };
   const disegna = () => {
     const libero = el("textarea", { class: "libero", rows: 2, placeholder: ctx.verbi.length ? "Scrivi o detta un altro testo..." : "Cosa devi fare? Scrivi o detta", oninput: e => { st.libero = e.target.value; if (st.libero.trim()) { st.verbo = null; verbiBox.querySelectorAll(".verbo").forEach(b => b.classList.remove("on")); } } });
     libero.value = st.libero;
     const verbiBox = el("div", { class: "verbi" }, ctx.verbi.map(v => el("button", { class: "verbo" + (st.verbo === v ? " on" : ""), type: "button", onclick: () => { st.verbo = v; st.libero = ""; disegna(); } }, v.testo, v.nota ? el("small", {}, v.nota) : "")), libero);
-    const ql = ctx.quando.filter(x => !x.evento), qe = ctx.quando.filter(x => x.evento);
+    const ql = ctx.quando.filter(x => !x.evento).concat([giornoQ]), qe = ctx.quando.filter(x => x.evento);
+    const calendario = st.q === giornoQ ? el("input", { type: "date", class: "giorno-in", min: piuGiorni(1), value: giornoQ.scadenza || "", "aria-label": "Giorno del to-do",
+      onchange: e => { giornoQ.scadenza = e.target.value || null; giornoQ.testo = giornoQ.scadenza ? capit(new Date(giornoQ.scadenza + "T12:00:00").toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "short" })) : "Un giorno…"; disegna(); } }) : "";
     const pill = x => el("button", { type: "button", class: (x.evento ? "ev-p" : "") + (st.q === x ? " on" : ""), onclick: () => { st.q = x; disegna(); } }, x.testo);
     const navi = !ctx.rif ? el("div", { class: "pp" }, [...naviAttive(), null].map(s => el("button", { type: "button", class: "nv" + (st.nave === s ? " on" : ""), onclick: () => { st.nave = s; disegna(); } },
       s ? el("i", { class: "pal", style: { "--c": `var(--${s})` } }) : "", s ? (s === "NOR" ? nomeNave(s) : s) : "Nessuna nave"))) : "";
@@ -619,6 +623,7 @@ function apriPiu(ctx, verboScelto) {
     const aggiungi = el("button", { class: "btn blu aggiungi", type: "button", onclick: async () => {
       const testo = (st.libero.trim() || (st.verbo && st.verbo.testo) || "").slice(0, 1000);
       if (!testo) { libero.focus(); return; }
+      if (st.q === giornoQ && !giornoQ.scadenza) { const c = f.querySelector(".giorno-in"); if (c) c.focus(); return; }
       aggiungi.disabled = true; aggiungi.textContent = "Salvo...";
       const riga = { id: "tel-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7), testo, nave: st.nave || null, pratica: ctx.pratica || null,
         scadenza: st.q.scadenza || null, origine: "telefono", dispositivo: "telefono", rif: st.rif || null, verbo: st.libero.trim() ? null : (st.verbo && st.verbo.v) || null,
@@ -635,7 +640,7 @@ function apriPiu(ctx, verboScelto) {
         el("button", { type: "button", onclick: () => { st.rif = null; disegna(); } }, "togli")) : "",
       el("div", { class: "etich" }, "Cosa"), verbiBox,
       navi,
-      el("div", { class: "etich" }, "Quando"), el("div", { class: "pp" }, ql.map(pill)), qe.length ? el("div", { class: "pp" }, qe.map(pill)) : "",
+      el("div", { class: "etich" }, "Quando"), el("div", { class: "pp" }, ql.map(pill)), calendario, qe.length ? el("div", { class: "pp" }, qe.map(pill)) : "",
       aggiungi, el("div", { class: "nota-sh" }, nota)));
     if (!ctx.verbi.length && !st.libero) setTimeout(() => libero.focus(), 50);
   };
