@@ -138,3 +138,25 @@ small, .p { color: var(--inchiostro-3); font-size: 12.5px; }
 .errore { background: var(--allarme-tenue); color: #8a2019; border-radius: 14px; padding: 11px 14px; font-size: 14px; }
 .avviso { background: var(--attesa-tenue); color: #7a4800; border-radius: 14px; padding: 10px 14px; font-size: 13.5px; }
 .esci { background: none; border: 0; color: var(--inchiostro-3); font-size: 13px; text-decoration: underline; cursor: pointer; align-self: center; margin-top: 8px; }
+
+/* email, offerte, certificati (30/12/2026) */
+.card.bordo { box-shadow: var(--ombra), inset 4px 0 0 var(--c, var(--inchiostro-3)); }
+.cit { font-size: 12.5px; color: var(--inchiostro-3); font-style: italic; margin-top: 4px; }
+.testo-r { background: #f4f7fc; border-radius: 12px; padding: 10px 12px; font-size: 13.5px; margin-top: 8px; white-space: pre-line; color: var(--inchiostro-2); }
+.testo-r .trad { margin-top: 8px; white-space: pre-line; }
+.card .pp { margin-top: 8px; }
+.tag { display: inline-block; font-size: 11.5px; font-weight: 800; border-radius: 6px; padding: 1px 7px; margin: 0 4px 2px 0; }
+.t-r { background: var(--allarme-tenue); color: var(--allarme); } .t-a { background: var(--attesa-tenue); color: var(--attesa); } .t-v { background: var(--bene-tenue); color: var(--bene); }
+.off { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid #eef2f8; align-items: center; }
+.off:first-of-type { margin-top: 6px; }
+.off b { font-size: 15px; }
+.prezzo { font-weight: 800; text-align: right; white-space: nowrap; } .prezzo small { text-align: right; font-weight: 600; }
+.sez { font-size: 13px; font-weight: 800; color: var(--inchiostro-2); margin: 12px 0 2px; }
+.cert { padding: 8px 0; border-top: 1px solid #eef2f8; display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; font-size: 14px; }
+.sez + .cert { border-top: 0; }
+.chi { display: block; font-size: 12.5px; color: var(--inchiostro-3); }
+.mini { border: 0; background: none; padding: 6px 0 6px 8px; color: var(--rotta); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.navi-pp { overflow-x: auto; flex-wrap: nowrap; }
+.navi-pp a { white-space: nowrap; }
+.pp a { border: 1px solid var(--linea); background: var(--scafo); border-radius: 999px; padding: 8px 13px; font-weight: 600; font-size: 13.5px; color: var(--inchiostro-2); display: inline-flex; gap: 6px; align-items: center; }
+.pp a.nv.on { background: var(--inchiostro); border-color: var(--inchiostro); color: #fff; }

@@ -1,6 +1,7 @@
 // Plancia sul telefono (29/12/2026). Legge da Supabase, schema md, dopo il login:
 // - md.telefono: dati calcolati dal programma del PC ogni 5 minuti (navi, scali, consegne, azioni, certificati, agenda, rubrica);
-// - md.todo: letti e scritti in tempo reale (si crea un to-do, si chiude un to-do; nient'altro).
+// - md.todo: letti e scritti in tempo reale (si crea un to-do, si chiude un to-do; nient'altro);
+// - md.posta_azioni: email che aspettano risposta, lette in tempo reale; dal telefono si segnano solo "fatte" (30/12/2026).
 // Nessun dato nel codice: nomi, contatti e numeri arrivano solo da Supabase dopo il login.
 "use strict";
 
@@ -9,7 +10,8 @@ const sb = supabase.createClient(MD_CONFIG.url, MD_CONFIG.chiave, {
   auth: { storageKey: "plancia-telefono", persistSession: true, autoRefreshToken: true },
 });
 
-const S = { base: null, flotta: null, oggi: null, rubrica: null, aggiornato: null, todo: [], caricato: 0 };
+const S = { base: null, flotta: null, oggi: null, rubrica: null, aggiornato: null, todo: [], posta: [], caricato: 0 };
+const COL_POSTA = "id,casella,link,da,nome,oggetto,ricevuta,nave,pratica,cosa_chiede,citazione,citazione_ok,lingua,scelte,diretta";
 const ORDINE = ["MDT", "MLG", "PEP", "NOR", "VEGA"];
 const $ = id => document.getElementById(id);
 
@@ -51,8 +53,9 @@ const ora = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.g
 
 // ---------- dati ----------
 async function caricaTutto() {
-  const [t, td] = await Promise.all([
+  const [t, po, td] = await Promise.all([
     sb.from("telefono").select("sezione,dati,aggiornato_il"),
+    sb.from("posta_azioni").select(COL_POSTA).eq("stato", "aperta").order("ricevuta", { ascending: false }).limit(40),
     sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il")
       .eq("eliminato", false).or(`fatto.eq.false,fatto_il.gte.${new Date(Date.now() - 864e5).toISOString()}`)
       .order("scadenza", { ascending: true, nullsFirst: false }).limit(1000),
@@ -61,6 +64,7 @@ async function caricaTutto() {
   if (td.error) throw td.error;
   for (const r of t.data) { S[r.sezione] = r.dati; if (!S.aggiornato || r.aggiornato_il > S.aggiornato) S.aggiornato = r.aggiornato_il; }
   S.todo = td.data || [];
+  S.posta = po.error ? S.posta : (po.data || []);
   S.caricato = Date.now();
   modello();
 }
@@ -168,6 +172,14 @@ function azTitolo(a) {
 }
 
 // ---------- testata e freschezza ----------
+// dati del PC vecchi (30/12/2026): l'avviso dice da quando e cosa resta in tempo reale
+function avvisoPC() {
+  if (!S.aggiornato) return "";
+  const min = Math.round((Date.now() - new Date(S.aggiornato)) / 60000), d = new Date(S.aggiornato);
+  if (min <= 30) return "";
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}` + (d.toDateString() === new Date().toDateString() ? "" : ` del ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`);
+  return el("div", { class: "avviso" }, `Il PC dell'ufficio non aggiorna dalle ${t}. Navi, offerte e certificati sono fermi a quell'ora; to-do e "Fatto" sulle email si salvano comunque.`);
+}
 function fresco() {
   if (!S.aggiornato) return el("span", { class: "fresco vecchio" }, "dati del PC non ancora arrivati");
   const min = Math.round((Date.now() - new Date(S.aggiornato)) / 60000), d = new Date(S.aggiornato);
@@ -184,12 +196,14 @@ function pagOggi() {
   const nTre = tre.length;
   mostra(
     el("div", {}, el("div", { class: "data" }, el("span", {}, fmtGiorno()), fresco()),
+      avvisoPC(),
       el("h1", { class: "titolo" }, nTre === 0 ? "Niente di urgente stamattina" : nTre === 1 ? "Una cosa prima di arrivare in ufficio" : `${nTre === 2 ? "Due" : "Tre"} cose prima di arrivare in ufficio`)),
     el("div", { class: "tre" }, tre.map((x, i) => el("div", { class: "card", style: { "--c": `var(--${x.c})` } }, el("span", { class: "n" }, i + 1),
       el("div", {}, el("b", {}, x.testo), el("small", {}, x.sotto),
         el("div", { class: "az" }, el("a", { class: "btn piccolo blu", href: x.apri }, x.apriT), el("button", { class: "btn piccolo", onclick: () => apriPiu(x.ctx()) }, "+ To-do")))))),
     el("div", { class: "navi-chip" }, naviAttive().map(s => { const n = M.navi[s];
       return el("a", { href: `#/nave/${s}`, style: { "--c": `var(--${s})` } }, el("b", {}, n.nome), n.call && n.call === n.ora ? n.dove.replace(/ dal .*/, "") : n.call ? `${n.call.s.porto} ${dm(n.call.s.eta || n.call.s.etb)}` : n.dove); })),
+    righeNuove(azioni),
     azioni.length ? el("a", { class: "card riga2", href: "#/dafare" }, el("span", {}, "Da fare in ufficio", el("small", {}, [nDec ? plur(nDec, "offerta da scegliere", "offerte da scegliere") : "", `${azioni.length} voci in tutto, come in Oggi sul PC`].filter(Boolean).join(" · "))),
       el("b", {}, azioni.length)) : "",
     el("a", { class: "card riga2", href: "#/agenda" }, el("span", {}, "Oggi in agenda", el("small", {}, agOggi.length ? agOggi.slice(0, 2).map(v => v.titolo).join(" · ") : "niente in programma")), el("b", {}, agOggi.length)),
@@ -345,6 +359,144 @@ function pagAgenda() {
     giorni.map(g => g.voci.length ? [el("div", { class: "gruppo" }, capit(new Date(g.data + "T12:00:00").toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }))),
       el("div", { class: "card" }, el("ul", { class: "elenco" }, g.voci.map(v => el("li", {}, el("span", {}, v.nave ? el("i", { class: "pal", style: { "--c": `var(--${v.nave})`, marginRight: "6px" } }) : "", v.titolo,
         v.dettaglio ? el("small", {}, v.dettaglio) : ""), el("span", { class: "p" }, v.ora || "")))))] : ""));
+}
+
+
+// ---------- email, offerte, certificati (collaudo F82, 30/12/2026) ----------
+const dec = () => ((S.oggi && S.oggi.azioni) || []).filter(a => a.categoria === "decidere").sort((a, b) => (b.critico ? 1 : 0) - (a.critico ? 1 : 0) || (b.giorni || 0) - (a.giorni || 0));
+const certiNave = s => {
+  const F = S.flotta || {}, C = (F.certificati || []).filter(c => c.nave === s), W = (F.finestre || []).filter(w => w.nave === s);
+  return { scaduti: C.filter(c => c.fascia === "scaduto").sort((a, b) => (a.scadenza || "").localeCompare(b.scadenza || "")), entro30: C.filter(c => c.fascia === "30").sort((a, b) => (a.scadenza || "").localeCompare(b.scadenza || "")),
+    aperte: W.filter(w => w.aperta), siAprono: W.filter(w => !w.aperta), lista: (F.certificati_navi || []).find(x => x.nave === s) };
+};
+function righeNuove() {
+  const P = S.posta || [], D = dec(), urg = D.filter(a => a.critico).length;
+  let sc = 0, e30 = 0, ap = 0;
+  naviAttive().forEach(s => { const c = certiNave(s); sc += c.scaduti.length; e30 += c.entro30.length; ap += c.aperte.length; });
+  return [
+    el("a", { class: "card riga2", href: "#/email" }, el("span", {}, "Email che aspettano te", el("small", {}, P.length ? P.slice(0, 2).map(m => (m.nome || m.da || "").split(" ")[0] + ": " + (m.cosa_chiede || m.oggetto || "").slice(0, 40)).join(" · ") : "nessuna")), el("b", { class: P.length ? "r" : "" }, P.length)),
+    el("a", { class: "card riga2", href: "#/offerte" }, el("span", {}, "Offerte da scegliere", el("small", {}, D.length ? [urg ? `${urg} urgenti` : "", `${D.length - urg} con le offerte arrivate`].filter(Boolean).join(" · ") : "nessuna")), el("b", { class: urg ? "r" : "" }, D.length)),
+    el("a", { class: "card riga2", href: "#/certificati" }, el("span", {}, "Certificati", el("small", {}, [`${sc} scaduti`, `${e30} entro 30 giorni`, ap ? plur(ap, "finestra aperta", "finestre aperte") : ""].filter(Boolean).join(" · "))), el("b", { class: sc ? "r" : "" }, sc)),
+  ];
+}
+const copiaTesto = async (b, testo, ok) => { const prima = b.textContent;
+  try { await navigator.clipboard.writeText(testo); b.textContent = ok || "Copiato"; } catch (e) { b.textContent = "Non copiato"; } setTimeout(() => { b.textContent = prima; }, 1800); };
+async function nuovoTodo(riga) {
+  const r = Object.assign({ id: "tel-" + Date.now() + "-" + Math.random().toString(36).slice(2, 7), origine: "telefono", dispositivo: "telefono", quando: "ufficio", scadenza: giornoLav() }, riga);
+  const { error } = await sb.from("todo").insert(r);
+  if (error) { alert("Non salvato: " + error.message); return false; }
+  S.todo.push(Object.assign({ fatto: false, creato_il: new Date().toISOString() }, r));
+  return true;
+}
+
+function pagEmail() {
+  const P = S.posta || [];
+  const quando = m => m.ricevuta ? new Date(m.ricevuta).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "") : "";
+  const carta = m => {
+    const sc = m.scelte || [], st = { i: 0 };
+    const testo = el("div", { class: "testo-r" });
+    const pill = el("div", { class: "pp" });
+    const disegna = () => {
+      pill.replaceChildren(...(sc.length > 1 ? sc.map((x, i) => el("button", { type: "button", class: st.i === i ? "on" : "", onclick: () => { st.i = i; disegna(); } }, x.etichetta)) : []));
+      const x = sc[st.i];
+      testo.replaceChildren(x ? x.testo : "Nessuna risposta proposta: rispondi dall'email.", x && x.traduzione ? el("small", { class: "trad" }, "In italiano: " + x.traduzione) : "");
+    };
+    disegna();
+    const fatto = el("button", { class: "btn piccolo", type: "button", onclick: async e => { const b = e.currentTarget; b.disabled = true;
+      const { error } = await sb.from("posta_azioni").update({ stato: "fatta", dispositivo: "telefono", modificato_il: new Date().toISOString() }).eq("id", m.id);
+      if (error) { b.disabled = false; alert("Non salvato: " + error.message); return; }
+      S.posta = S.posta.filter(x => x.id !== m.id); vai(); } }, "Fatto");
+    const alPC = el("button", { class: "btn piccolo", type: "button", onclick: async e => { const b = e.currentTarget; b.disabled = true;
+      const ok = await nuovoTodo({ testo: `Rispondere a ${m.nome || m.da}: ${m.cosa_chiede || m.oggetto}`.slice(0, 1000), nave: m.nave || null, pratica: m.pratica || null,
+        rif: { tipo: "email", chiave: m.id, titolo: `Email di ${m.nome || m.da}`, sotto: m.oggetto || "", link: "#/email" } });
+      b.textContent = ok ? "In ufficio" : "Al PC"; if (!ok) b.disabled = false; } }, "Al PC");
+    return el("div", { class: "card bordo", style: { "--c": m.nave ? `var(--${m.nave})` : "var(--inchiostro-3)" } },
+      el("small", {}, [m.nome || m.da, nomeNave(m.nave) !== (m.nome || m.da) ? nomeNave(m.nave) : "", m.pratica, quando(m), m.diretta ? "a te" : "in copia"].filter(Boolean).join(" · ")),
+      el("b", {}, m.cosa_chiede || m.oggetto),
+      m.citazione ? el("div", { class: "cit" }, `"${m.citazione}"`) : "",
+      pill, testo,
+      el("div", { class: "az" },
+        sc.length ? el("button", { class: "btn piccolo blu", type: "button", onclick: e => copiaTesto(e.currentTarget, (sc[st.i] || {}).testo || "", "Copiata") }, "Copia la risposta") : "",
+        m.link ? el("a", { class: "btn piccolo", href: m.link, target: "_blank", rel: "noopener" }, "Apri l'email")
+          : el("button", { class: "btn piccolo", type: "button", title: "Email della casella personale: cercala in Outlook con l'oggetto", onclick: e => copiaTesto(e.currentTarget, m.oggetto || "", "Oggetto copiato") }, "Copia l'oggetto")),
+      el("div", { class: "az" }, fatto, alPC));
+  };
+  mostra(el("button", { class: "su", onclick: () => history.back() }, "‹ Oggi"),
+    el("div", {}, el("div", { class: "data" }, el("span", {}, "Email"), el("span", { class: "fresco" }, "in tempo reale")),
+      el("h1", { class: "titolo", style: { fontSize: "24px" } }, P.length ? plur(P.length, "email aspetta te", "email aspettano te") : "Nessuna email aspetta te")),
+    P.map(carta),
+    P.length ? el("p", { class: "p" }, "\"Copia la risposta\" mette il testo negli appunti; \"Apri l'email\" la apre in Outlook: rispondi, incolli e invii tu. \"Al PC\" la mette tra le cose da fare in ufficio, dove il pulsante apre la bozza in Outlook. L'email resta qui finché non premi Fatto o rispondi.") : "");
+}
+
+const soldi = (v, val) => v == null ? "" : `${val || ""} ${Number(v).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`.trim();
+const nomeBreve = f => titolo(String(f || "").replace(/\b(co\.?,?\s*ltd\.?|ltd\.?|s\.?r\.?l\.?|s\.?p\.?a\.?|limited|inc\.?)\b/gi, "").replace(/[,.\s]+$/, "").trim());
+function pagOfferte() {
+  const D = dec();
+  const riga = a => { const c = a.confronto || {}, O = c.offerte || [];
+    return el("a", { class: "card bordo", href: `#/offerta/${encodeURIComponent(a.chiave)}`, style: { "--c": `var(--${a.nave})` } },
+      a.critico ? el("span", { class: "tag t-r" }, a.critico) : "",
+      el("b", {}, `${titolo(c.descrizione || azTitolo(a))} · ${breve((a.pratiche || [])[0]).replace(/-SHPR-0*/, " ")}`),
+      el("small", {}, [O.length ? (O.length === 1 ? `1 offerta: ${nomeBreve(O[0].fornitore)}, ${soldi(O[0].totale, O[0].valuta)}` : `${O.length} offerte, da ${soldi(Math.min(...O.map(o => o.eur || 1e12)), "€")}`) : plur(a.offerte || 0, "offerta", "offerte"),
+        a.sopra_po ? `${plur(a.sopra_po, "riga", "righe")} sopra l'ultimo PO` : "", a.giorni ? `da ${plur(a.giorni, "giorno", "giorni")}` : ""].filter(Boolean).join(" · "))); };
+  mostra(el("button", { class: "su", onclick: () => history.back() }, "‹ Oggi"),
+    el("div", {}, el("div", { class: "data" }, el("span", {}, "Offerte"), fresco()), avvisoPC(),
+      el("h1", { class: "titolo", style: { fontSize: "24px" } }, D.length ? plur(D.length, "richiesta da decidere", "richieste da decidere") : "Nessuna offerta da scegliere")),
+    D.map(riga));
+}
+function pagOfferta(chiave) {
+  const a = dec().find(x => x.chiave === chiave);
+  if (!a) return mostra(el("button", { class: "su", onclick: () => history.back() }, "‹ Offerte"), el("div", { class: "card" }, "Questa richiesta non è più da decidere: il PC l'ha già tolta."));
+  const c = a.confronto || {}, O = (c.offerte || []).slice().sort((x, y) => (x.eur ?? 1e12) - (y.eur ?? 1e12)), pr = (a.pratiche || [])[0];
+  const minEur = O.length > 1 ? O[0].eur : null;
+  const scegli = o => async e => { const b = e.currentTarget; b.disabled = true;
+    const ok = await nuovoTodo({ testo: `Ordinare a ${nomeBreve(o.fornitore)}: ${titolo(c.descrizione || "")} (${breve(pr)})`.slice(0, 1000), nave: a.nave, pratica: pr, verbo: "scegli_offerta",
+      rif: { tipo: "azione", chiave: a.chiave, titolo: `Richiesta ${breve(pr).replace(/^[A-Z]+-SHPR-0*/, "")} · ${nomeNave(a.nave)}`, sotto: `scelta: ${nomeBreve(o.fornitore)}, ${soldi(o.totale, o.valuta)}`, link: `#/offerta/${encodeURIComponent(a.chiave)}`, pratica: pr, link_pc: a.link } });
+    b.textContent = ok ? "To-do creato" : b.textContent; if (!ok) b.disabled = false; };
+  mostra(el("button", { class: "su", onclick: () => history.back() }, "‹ Offerte"),
+    el("div", {}, el("div", { class: "data" }, el("span", {}, `${nomeNave(a.nave)} · ${breve(pr)}`), el("span", {}, a.giorni ? `da ${a.giorni} giorni` : "")),
+      el("h1", { class: "titolo", style: { fontSize: "23px" } }, `${titolo(c.descrizione || "Offerte")}: ${O.length === 1 ? "1 offerta" : plur(O.length, "offerta", "offerte")}`)),
+    el("div", { class: "card" },
+      el("small", {}, [c.righe ? plur(c.righe, "riga", "righe") : "", c.consegna_richiesta ? `consegna richiesta ${dm(c.consegna_richiesta)}` : "", a.sopra_po ? `${plur(a.sopra_po, "riga", "righe")} sopra l'ultimo PO` : ""].filter(Boolean).join(" · ")),
+      O.length ? O.map((o, i) => el("div", { class: "off" },
+        el("span", {}, el("b", {}, nomeBreve(o.fornitore)),
+          el("small", {}, [o.quotate != null && o.righe ? `${o.quotate} su ${o.righe} righe` : "", o.tempo || "consegna non indicata", o.paese ? `da ${o.paese}` : "",
+            o.porto && o.entro ? (o.margine != null && o.margine < 0 ? `non arriva per ${o.porto}` : `arriva per ${o.porto}`) : ""].filter(Boolean).join(" · ")),
+          minEur != null && i === 0 ? el("span", { class: "tag t-v" }, "più economica") : ""),
+        el("span", { class: "prezzo" }, soldi(o.totale, o.valuta), o.eur != null && o.valuta !== "EUR" ? el("small", {}, "≈ " + soldi(o.eur, "€")) : ""))) : el("small", {}, "Il confronto non è arrivato dal PC: guardalo in ufficio."),
+      O.length ? el("div", { class: "az" }, O.map((o, i) => el("button", { class: "btn piccolo" + (i === 0 ? " blu" : ""), type: "button", onclick: scegli(o) }, `Scelgo ${nomeBreve(o.fornitore).split(" ")[0]}`))) : "",
+      el("small", { style: { marginTop: "8px" } }, "Il tocco crea il to-do \"Ordinare a …\" in ufficio, collegato alla richiesta. L'ordine lo fai in InfoShip dal PC.")),
+    el("div", { class: "grandi" }, el("button", { class: "btn", onclick: () => apriPiu(ctxAzione(a)) }, "Altro: + To-do")));
+}
+
+function pagCertificati(sel) {
+  const navi = naviAttive().filter(s => s !== "VEGA" || certiNave(s).scaduti.length || certiNave(s).entro30.length);
+  const vis = sel ? navi.filter(s => s === sel) : navi;
+  const giorno = d => d ? `${dm(d)}${d.slice(0, 4) !== String(new Date().getFullYear()) ? "/" + d.slice(0, 4) : ""}` : "";
+  const CHI = { service: "il service", comandante: "il comandante", acquisto: "Acquisto", ufficio: "l'ufficio", ispettore: "l'ispettore" };
+  const piu = (s, nome, sotto) => el("button", { class: "mini", type: "button", onclick: () => apriPiu({ rif: { tipo: "certificato", chiave: `${s}|${nome}`, titolo: `${titolo(nome)} · ${nomeNave(s)}`, sotto, link: `#/certificati/${s}`, link_pc: `#/certificati/${s}` },
+    nave: s, pratica: null, verbi: [{ v: "organizza_cert", testo: `Organizza: ${titolo(nome)}`, corto: "Organizza" }], quando: Q_BASE() }) }, "+ To-do");
+  const voce = (s, x, cls) => el("div", { class: "cert" }, el("span", {}, titolo(x.nome), el("span", { class: "chi" }, [x.scadenza === oggiS() ? "oggi" : giorno(x.scadenza), x.chi ? `se ne occupa ${CHI[x.chi] || x.chi}` : "nessuno assegnato"].join(" · "))), piu(s, x.nome, `scade ${giorno(x.scadenza)}`));
+  // finestre con le stesse date: una riga sola
+  const gruppiF = L => { const G = {}; L.forEach(w => { const k = `${w.dal}|${w.al}|${w.aperta}`; (G[k] = G[k] || []).push(w); }); return Object.values(G); };
+  const sigla = n => String(n || "").replace(/\(.*?\)/g, "").replace(/\b(certificate|international|or|national|of|for|the|statment|statement|compliance|cargo ship|form)\b/gi, "").replace(/\s+/g, " ").trim();
+  const finestra = (s, L) => { const w = L[0], nomi = L.map(x => titolo(sigla(x.padre))).filter(Boolean);
+    return el("div", { class: "cert" }, el("span", {}, el("span", { class: "tag " + (w.aperta ? "t-v" : "t-a") }, w.aperta ? "aperta" : "si apre"),
+      nomi.slice(0, 2).join(", ") + (nomi.length > 2 ? ` e altri ${nomi.length - 2}` : ""), el("span", { class: "chi" }, `${w.tipo === "intermedia" ? "visita intermedia" : "visita annuale"} · ` + (w.aperta ? `si chiude il ${giorno(w.al)}` : `dal ${giorno(w.dal)} al ${giorno(w.al)}`))),
+      piu(s, `${nomi[0] || "visita"}: ${w.tipo === "intermedia" ? "visita intermedia" : "visita annuale"}`, w.aperta ? `finestra fino al ${giorno(w.al)}` : `finestra dal ${giorno(w.dal)}`)); };
+  const carta = s => { const c = certiNave(s), vecchia = c.lista && c.lista.fonte !== "doc_f01";
+    const riass = [plur(c.scaduti.length, "scaduto", "scaduti"), `${c.entro30.length} entro 30 giorni`, c.aperte.length ? plur(gruppiF(c.aperte).length, "finestra aperta", "finestre aperte") : ""].filter(Boolean).join(" · ");
+    if (!sel) return el("a", { class: "card bordo", href: `#/certificati/${s}`, style: { "--c": `var(--${s})` } }, el("b", {}, nomeNave(s)), el("small", { class: c.scaduti.length ? "r" : "" }, riass),
+      vecchia ? el("small", { class: "a" }, "scadenziario vecchio, da rifare") : "");
+    return el("div", { class: "card bordo", style: { "--c": `var(--${s})` } }, el("b", {}, nomeNave(s)), el("small", {}, riass + (c.lista && c.lista.data_lista ? ` · lista del ${dm(c.lista.data_lista)}` : "")),
+      vecchia ? el("small", { class: "a" }, "Scadenziario vecchio: le date possono non essere aggiornate.") : "",
+      c.scaduti.length ? [el("div", { class: "sez" }, "Scaduti"), c.scaduti.map(x => voce(s, x))] : "",
+      c.entro30.length ? [el("div", { class: "sez" }, "Entro 30 giorni"), c.entro30.map(x => voce(s, x))] : "",
+      c.aperte.length || c.siAprono.length ? [el("div", { class: "sez" }, "Finestre delle visite"), gruppiF(c.aperte).map(L => finestra(s, L)), gruppiF(c.siAprono).map(L => finestra(s, L))] : "");
+  };
+  mostra(el("button", { class: "su", onclick: () => history.back() }, sel ? "‹ Certificati" : "‹ Oggi"),
+    el("div", {}, el("div", { class: "data" }, el("span", {}, "Certificati"), fresco()), avvisoPC(), el("h1", { class: "titolo", style: { fontSize: "24px" } }, sel ? "Certificati" : "Certificati per nave")),
+    el("div", { class: "pp navi-pp" }, ["", ...navi].map(s => el("a", { class: "nv" + (sel === s ? " on" : ""), href: s ? `#/certificati/${s}` : "#/certificati" }, s ? el("i", { class: "pal", style: { "--c": `var(--${s})` } }) : "", s ? (s === "NOR" ? nomeNave(s) : s) : "Tutte"))),
+    vis.map(carta));
 }
 
 // ---------- to-do ----------
@@ -505,6 +657,10 @@ function vai() {
   if (h.startsWith("#/todo")) { if (ultimaPagina !== h) ricaricaTodo().then(() => { if (location.hash.startsWith("#/todo")) pagTodo(); }); return pagTodo(); }
   if (h.startsWith("#/agenda")) return pagAgenda();
   if (h.startsWith("#/dafare")) return pagDaFare();
+  if (h.startsWith("#/email")) return pagEmail();
+  if ((m = /^#\/offerta\/(.+)/.exec(h))) return pagOfferta(decodeURIComponent(m[1]));
+  if (h.startsWith("#/offerte")) return pagOfferte();
+  if ((m = /^#\/certificati(?:\/(\w+))?/.exec(h))) return pagCertificati(m[1] || "");
   return pagOggi();
 }
 
