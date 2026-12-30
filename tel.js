@@ -56,7 +56,7 @@ async function caricaTutto() {
   const [t, po, td] = await Promise.all([
     sb.from("telefono").select("sezione,dati,aggiornato_il"),
     sb.from("posta_azioni").select(COL_POSTA).eq("stato", "aperta").order("ricevuta", { ascending: false }).limit(40),
-    sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il")
+    sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il,priorita,outlook_id")
       .eq("eliminato", false).or(`fatto.eq.false,fatto_il.gte.${new Date(Date.now() - 864e5).toISOString()}`)
       .order("scadenza", { ascending: true, nullsFirst: false }).limit(1000),
   ]);
@@ -69,7 +69,7 @@ async function caricaTutto() {
   modello();
 }
 async function ricaricaTodo() {
-  const td = await sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il")
+  const td = await sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il,priorita,outlook_id")
     .eq("eliminato", false).or(`fatto.eq.false,fatto_il.gte.${new Date(Date.now() - 864e5).toISOString()}`)
     .order("scadenza", { ascending: true, nullsFirst: false }).limit(1000);
   if (!td.error) S.todo = td.data || [];
@@ -524,7 +524,56 @@ function rigaTodo(t) {
   const chip = r ? el("a", { class: "rif", href: r.link || null, style: { "--c": `var(--${t.nave || "NOR"})` } }, el("i", { class: "pal" }), el("span", {}, r.titolo)) : t.nave ? el("span", { class: "rif", style: { "--c": `var(--${t.nave})` } }, el("i", { class: "pal" }), el("span", {}, nomeNave(t.nave))) : t.origine === "notiziario" ? el("span", { class: "rif" }, el("span", {}, "dal notiziario")) : "";
   const ck = el("button", { class: "ck", "aria-label": t.fatto ? "Fatto" : "Segna come fatto", disabled: t.fatto || !!t.ricorrenza, title: t.ricorrenza ? "to-do ricorrente: chiudilo dal PC" : null,
     onclick: async e => { e.currentTarget.disabled = true; await segnaFatto(t); } });
-  return el("div", { class: "td" + (t.fatto ? " fatto" : "") }, ck, el("span", { class: "tt" }, t.testo), el("span", { class: "sotto" }, chip, scad, ev, t.ricorrenza ? el("span", { class: "p" }, "ricorrente") : ""));
+  return el("div", { class: "td" + (t.fatto ? " fatto" : "") + (t.priorita === "alta" ? " alta" : "") }, ck,
+    el("button", { class: "tt", type: "button", disabled: t.fatto, onclick: () => azioniTodo(t) }, t.testo),
+    el("span", { class: "sotto" }, chip, scad, ev, t.priorita === "alta" ? el("span", { class: "scad r" }, "priorità alta") : "", t.ricorrenza ? el("span", { class: "p" }, "ricorrente") : ""));
+}
+// azioni sul to-do (30/12/2026, come sul PC): rimanda, modifica, priorità alta, elimina. Outlook si allinea al giro dei to-do del PC.
+async function salvaTodo(t, cambia) {
+  const r = Object.assign({}, cambia, { modificato_il: new Date().toISOString(), dispositivo: "telefono" });
+  const { error } = await sb.from("todo").update(r).eq("id", t.id);
+  if (error) { alert("Non salvato: " + error.message); return false; }
+  Object.assign(t, cambia, r);
+  if (cambia.eliminato) S.todo = S.todo.filter(x => x.id !== t.id);
+  return true;
+}
+function azioniTodo(t) {
+  const f = $("foglio"), chiudi = () => { f.hidden = true; f.replaceChildren(); };
+  const fatto = async cambia => { if (await salvaTodo(t, cambia)) { chiudi(); vai(); } };
+  const etD = d => capit(new Date(d + "T12:00:00").toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "short" }));
+  const lun = (() => { const d = new Date(); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); return isoL(d); })();
+  const st = { modifica: false, nave: t.nave || null };
+  const disegna = () => {
+    let corpo;
+    if (!st.modifica) {
+      const cal = el("input", { type: "date", class: "giorno-in", min: piuGiorni(1), "aria-label": "Un giorno", onchange: e => { if (e.target.value) fatto({ scadenza: e.target.value }); } });
+      corpo = [el("div", { class: "etich" }, "Rimanda"),
+        el("div", { class: "pp" }, [["Domani", piuGiorni(1)], ["Dopodomani", piuGiorni(2)], ["Lunedì", lun], ["Fra una settimana", piuGiorni(7)]].map(([x, d]) =>
+          el("button", { type: "button", onclick: () => fatto({ scadenza: d }) }, x, el("small", { class: "p" }, " " + etD(d)))),
+          t.scadenza ? el("button", { type: "button", onclick: () => fatto({ scadenza: null }) }, "Senza data") : ""),
+        el("div", { class: "etich" }, "Un giorno"), cal,
+        el("div", { class: "etich" }, "Altro"),
+        el("div", { class: "verbi" },
+          el("button", { class: "verbo", type: "button", onclick: () => { st.modifica = true; disegna(); } }, "Modifica", el("small", {}, "testo e nave")),
+          el("button", { class: "verbo", type: "button", onclick: () => fatto({ priorita: t.priorita === "alta" ? null : "alta" }) }, t.priorita === "alta" ? "Togli la priorità alta" : "Priorità alta"),
+          el("button", { class: "verbo rosso", type: "button", onclick: () => { if (confirm("Eliminare questo to-do? Non viene segnato fatto." + (t.outlook_id ? " In Outlook la voce si chiude." : ""))) fatto({ eliminato: true }); } }, "Elimina", el("small", {}, "per quelli inutili o doppi")))];
+    } else {
+      const testo = el("textarea", { class: "libero", rows: 3 }); testo.value = t.testo;
+      corpo = [el("div", { class: "etich" }, "Testo"), testo,
+        el("div", { class: "etich" }, "Nave"),
+        el("div", { class: "pp" }, [...naviAttive(), null].map(s2 => el("button", { type: "button", class: "nv" + (st.nave === s2 ? " on" : ""), onclick: () => { st.nave = s2; const v = testo.value; disegna(); f.querySelector(".libero").value = v; } },
+          s2 ? el("i", { class: "pal", style: { "--c": `var(--${s2})` } }) : "", s2 ? (s2 === "NOR" ? nomeNave(s2) : s2) : "Nessuna nave"))),
+        el("button", { class: "btn blu aggiungi", type: "button", onclick: () => { const v = f.querySelector(".libero").value.trim(); if (!v) return; fatto({ testo: v.slice(0, 1000), nave: st.nave }); } }, "Salva")];
+    }
+    f.replaceChildren(el("div", { class: "sheet", role: "dialog", "aria-label": "Azioni del to-do", onclick: e => e.stopPropagation() },
+      el("div", { class: "maniglia" }),
+      el("div", { class: "sh-testa" }, el("h2", {}, st.modifica ? "Modifica" : "To-do"), el("button", { type: "button", onclick: chiudi }, "Annulla")),
+      el("div", { class: "sh-rif", style: { "--c": `var(--${t.nave || "NOR"})` } }, el("i", { class: "pal" }), el("span", {}, t.testo),
+        el("small", {}, [t.scadenza ? `scadenza ${dm(t.scadenza)}` : "senza data", nomeNave(t.nave)].filter(Boolean).join(" · "))),
+      corpo,
+      el("div", { class: "nota-sh" }, t.outlook_id ? "Outlook To Do si aggiorna al prossimo giro del PC (ogni 15 minuti)" : "")));
+  };
+  f.onclick = chiudi; f.hidden = false; disegna();
 }
 function testoEvento(t) {
   const e = t.evento || {};
