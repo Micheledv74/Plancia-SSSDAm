@@ -86,11 +86,16 @@ function modello() {
     for (const s of a.scali) {
       const eta = gg(s.eta), etb = gg(s.etb), ia = eta ?? etb;
       const lim = s.limite_consegne ? gg(s.limite_consegne) : s.giorni_utili;
+      // stesso calcolo del Radar del PC (31/12/2026): pianificato (nd, blu), confermato "in mano a…" = coperto (ok),
+      // rosso solo con un fatto (arrivo noto dopo il limite o la partenza, problema), ambra = non confermato con limite vicino o passato
+      const tetto = lim != null ? lim : gg(s.etd);
       const its = sped.filter(x => x.nave === nave && x.scalo && x.scalo.id === s.id).map(x => {
         const prev = gg(x.arrivo_previsto); let k;
-        if (x.fase === "a_bordo") k = "onb"; else if (x.fase === "agenzia") k = "ok"; else if (x.fase === "problema") k = "late";
-        else if (prev != null && lim != null) k = prev <= lim ? "risk" : "late"; else if (x.fase === "verso_nave") k = "risk";
-        else k = lim != null && lim <= 2 ? "late" : "nd";
+        if (x.fase === "a_bordo") k = "onb";
+        else if (x.fase === "agenzia" || (x.presa_in_carico && x.scalo.confermato)) k = "ok";
+        else if (x.fase === "problema") k = "late";
+        else if (prev != null && tetto != null) k = prev <= tetto ? "nd" : "late";
+        else k = lim != null && lim <= 2 ? "risk" : "nd";
         return { s: x, k };
       });
       const n = { ok: 0, risk: 0, late: 0, nd: 0, onb: 0 }; its.forEach(x => n[x.k]++);
@@ -122,7 +127,7 @@ function modello() {
     let passo;
     if (call && call.daPortare && call.n.late) passo = { t: "r", testo: `${plur(call.n.late, "consegna", "consegne")} ` + (call.lim != null && call.lim < 0 ? "oltre il limite" : "non in tempo") + ` per ${call.s.porto}`, sotto: dopo ? `sposta a ${dopo.s.porto}${dopo.s.eta ? " (" + dm(dopo.s.eta) + ")" : ""} o avvisa l'agenzia` : "avvisa l'agenzia o anticipa con il fornitore" };
     else if (fwOl) passo = { t: "r", testo: `${fwOl.nome} in riserva, circa ${fwOl.giorni_mare ?? fwOl.giorni} giorni`, sotto: "chiedi alla nave quando e dove" };
-    else if (call && call.daPortare && call.n.nd) passo = { t: "a", testo: `${plur(call.n.nd, "consegna", "consegne")} per ${call.s.porto} senza data di arrivo`, sotto: "chiedi la spedizione ai fornitori" };
+    else if (call && call.daPortare && call.n.risk) passo = { t: "a", testo: `${plur(call.n.risk, "consegna", "consegne")} da confermare per ${call.s.porto}`, sotto: "limite vicino o passato: conferma in Procurement in mano a chi è la merce" };
     else if (!call && senza) passo = { t: "a", testo: `${plur(senza, "consegna aspetta", "consegne aspettano")} uno scalo`, sotto: "imposta il prossimo scalo dal PC" };
     else if (noonOld) passo = { t: "a", testo: `Ultimo noon di ${q.giorni_fa} giorni fa`, sotto: "chiedilo alla nave" };
     else if (call && !call.s.confermato) passo = { t: "g", testo: `${call.s.porto}: porto e date da confermare`, sotto: "letti dalle email" };
@@ -231,7 +236,7 @@ function oraBordo(n) {
 }
 function numeriNave(n) {
   const out = [];
-  if (n.call && n.call.daPortare) out.push(n.call.n.late ? el("span", {}, el("b", { class: "r" }, n.call.n.late), "non in tempo") : el("span", {}, el("b", { class: n.call.n.risk + n.call.n.nd ? "a" : "" }, `${n.call.n.ok}/${n.call.daPortare}`), "in agenzia"));
+  if (n.call && n.call.daPortare) out.push(n.call.n.late ? el("span", {}, el("b", { class: "r" }, n.call.n.late), "non in tempo") : el("span", {}, el("b", { class: n.call.n.risk ? "a" : "" }, `${n.call.n.ok}/${n.call.daPortare}`), "coperte"));
   else if (n.senza) out.push(el("span", {}, el("b", { class: "a" }, n.senza), "senza scalo"));
   if (n.q) out.push(el("span", {}, el("b", { class: n.noonOld ? "a" : "" }, n.q.giorni_fa === 0 ? "oggi" : `${n.q.giorni_fa} gg`), "noon"));
   const p = n.aut[0];
@@ -253,12 +258,13 @@ function pagNave(s) {
     c ? el("div", { class: "card" }, el("small", {}, c === n.ora ? "Scalo in corso" : "Prossimo scalo"),
       el("b", {}, `${c.s.porto}, ` + (c === n.ora && c.s.etb && c.etb > 0 ? `ormeggio ${dm(c.s.etb)}` : c.s.eta ? `arrivo ${dm(c.s.eta)}` : "date non indicate")),
       c.lim != null ? el("small", { class: c.lim < 0 ? "r" : "" }, `limite consegne ${dm(limiteData(c))}` + (c.lim < 0 ? " superato" : `, ${quandoG(c.lim)}`) + (c.s.limite_consegne ? "" : " (stimato)")) : "",
-      c.daPortare ? [el("div", { class: "barra" }, ["ok", "risk", "nd", "late"].map(k => c.n[k] ? el("i", { style: { width: `${c.n[k] / c.daPortare * 100}%`, background: { ok: "var(--bene)", risk: "var(--attesa)", nd: "#d9b56b", late: "var(--allarme)" }[k] } }) : "")),
-        el("small", {}, [c.n.late ? `${c.n.late} non in tempo` : "", `${c.n.ok} in agenzia su ${c.daPortare}`, c.n.risk ? `${c.n.risk} a rischio` : "", c.n.nd ? `${c.n.nd} senza data` : ""].filter(Boolean).join(" · "))] : el("small", {}, "nessuna consegna per questo scalo"),
+      c.daPortare ? [el("div", { class: "barra" }, ["ok", "nd", "risk", "late"].map(k => c.n[k] ? el("i", { style: { width: `${c.n[k] / c.daPortare * 100}%`, background: { ok: "var(--bene)", risk: "var(--attesa)", nd: "#7fa6e8", late: "var(--allarme)" }[k] } }) : "")),
+        el("small", {}, [c.n.late ? `${c.n.late} non in tempo` : "", `${c.n.ok} coperte su ${c.daPortare}`, c.n.risk ? `${c.n.risk} da confermare` : "", c.n.nd ? `${c.n.nd} pianificate` : ""].filter(Boolean).join(" · "))] : el("small", {}, "nessuna consegna per questo scalo"),
       n.dopo ? el("small", {}, `poi ${n.dopo.s.porto}${n.dopo.s.eta ? ", arrivo " + dm(n.dopo.s.eta) : ""}`) : "",
       c.s.confermato ? "" : el("small", { class: "a" }, "porto e date letti dalle email, da confermare")) : el("div", { class: "card" }, el("small", {}, "Prossimo scalo"), el("b", {}, "Nessun viaggio impostato"), n.senza ? el("small", { class: "a" }, `${plur(n.senza, "consegna aspetta", "consegne aspettano")} uno scalo`) : ""),
     c && c.s.agente ? el(ag ? "a" : "div", { class: "card", href: ag ? `#/contatto/${encodeURIComponent(ag.chiave)}` : null }, el("small", {}, "Agenzia"), el("b", {}, ag ? ag.nome : c.s.agente),
       el("small", {}, ag ? [ag.contatto, ag.telefono || (ag.email ? "" : "nessun telefono in Rubrica"), !ag.telefono && !ag.email ? "nessuna email in Rubrica" : ""].filter(Boolean).join(" · ") : "non in Rubrica")) : "",
+    cardPiani(s),
     el("div", { class: "grandi" }, el("button", { class: "btn blu", onclick: () => apriPiu(ctx, verboPrimo) }, verboPrimo ? verboPrimo.corto : "+ To-do"),
       tel ? el("a", { class: "btn", href: `tel:${String(tel).replace(/[^\d+]/g, "")}` }, "Chiama agenzia") : el("button", { class: "btn", disabled: true }, "Agenzia senza telefono"),
       el("button", { class: "btn", onclick: () => apriPiu(ctx) }, "+ To-do")),
@@ -268,6 +274,24 @@ function pagNave(s) {
       n.vecchia ? el("b", {}, "Scadenziario vecchio, da rifare") : el("b", { class: n.scaduti.length ? "r" : "" }, n.scaduti.length ? plur(n.scaduti.length, "scaduto", "scaduti") : n.entro30.length ? `${n.entro30.length} entro 30 giorni` : "Nessuno scaduto"),
       !n.vecchia && (n.scaduti.length || n.entro30.length) ? el("ul", { class: "elenco" }, [...n.scaduti, ...n.entro30].slice(0, 8).map(x => el("li", {}, el("span", {}, titolo(x.nome)), el("span", { class: x.fascia === "scaduto" ? "r" : "a" }, dm(x.scadenza) + (x.piano ? " · pianificato" : ""))))) : "",
       n.lista && n.lista.data_lista ? el("small", {}, `lista del ${dm(n.lista.data_lista)}`) : ""));
+}
+
+// "Serve a bordo per" (31/12/2026): richieste con lo scalo segnato sul PC, verdetto e data entro cui ordinare
+const VERD = { comodo: ["v", "comodo"], stretto: ["a", "stretto"], non_ce_la_fa: ["r", "non ce la fa"], limite_non_noto: ["", "limite non noto"], da_definire: ["", "da definire"], scalo_tolto: ["r", "scalo tolto"] };
+const ORD_VERD = { non_ce_la_fa: 0, stretto: 1, scalo_tolto: 2, limite_non_noto: 3, da_definire: 4, comodo: 5 };
+const pianiNave = s => ((S.flotta && S.flotta.piani) || []).filter(p => p.nave === s).sort((a, b) => (ORD_VERD[a.verdetto] ?? 9) - (ORD_VERD[b.verdetto] ?? 9));
+function rigaPiano(p) {
+  const [c, t] = VERD[p.verdetto] || ["", p.verdetto];
+  const porto = p.porto || (p.dopo_porto ? `dopo ${p.dopo_porto}` : "");
+  return el("li", {}, el("span", {}, titolo(p.descrizione || breve(p.richiesta)),
+      el("small", {}, [`${breve(p.richiesta).replace(/^[A-Z]+-/, "")} · per ${porto}`, p.limite ? `limite ${dm(p.limite)}` : "", p.arrivo ? `arrivo ${dm(p.arrivo)}${p.reali ? " (offerta)" : ""}` : "",
+        p.ordina_entro && ["stretto", "comodo"].includes(p.verdetto) ? `ordina entro ${dm(p.ordina_entro)}` : ""].filter(Boolean).join(" · "))),
+    el("b", { class: c }, t));
+}
+function cardPiani(s) {
+  const P = pianiNave(s);
+  return P.length ? el("div", { class: "card" }, el("small", {}, "Richieste per gli scali"), el("ul", { class: "elenco" }, P.slice(0, 8).map(rigaPiano)),
+    el("small", {}, "Lo scalo si segna sul PC (Serve a bordo per, nella richiesta).")) : "";
 }
 
 function pagAzione(chiave) {
@@ -338,7 +362,7 @@ function pagContatto(chiave) {
       c.whatsapp && c.whatsapp !== c.telefono ? el("div", { class: "campo" }, el("span", {}, "WhatsApp"), el("span", {}, c.whatsapp)) : "",
       el("div", { class: "campo" }, el("span", {}, "Dove"), el("span", {}, [c.citta, c.paese].filter(Boolean).join(", ") || "n.d.")),
       st.offerte || st.po ? el("div", { class: "campo" }, el("span", {}, "Con noi"), el("span", {}, [st.offerte ? plur(st.offerte, "offerta", "offerte") : "", st.po ? `${st.po} PO` : "", st.risposta_giorni != null ? (st.risposta_giorni <= 1 ? "risponde in giornata" : `risponde in ${st.risposta_giorni} giorni`) : ""].filter(Boolean).join(", "))) : ""),
-    sc.filter(x => x.daPortare).map(x => el("a", { class: "card riga2", href: `#/nave/${x.nave}` }, el("span", {}, `Consegne per ${x.s.porto}`, el("small", {}, `${nomeNave(x.nave)} · ${x.n.ok} in agenzia su ${x.daPortare}` + (x.lim != null ? ` · limite ${dm(limiteData(x))}` : ""))),
+    sc.filter(x => x.daPortare).map(x => el("a", { class: "card riga2", href: `#/nave/${x.nave}` }, el("span", {}, `Consegne per ${x.s.porto}`, el("small", {}, `${nomeNave(x.nave)} · ${x.n.ok} coperte su ${x.daPortare}` + (x.lim != null ? ` · limite ${dm(limiteData(x))}` : ""))),
       el("b", { class: x.n.late ? "r" : x.n.ok < x.daPortare ? "a" : "v" }, `${x.n.ok}/${x.daPortare}`))));
 }
 
@@ -353,12 +377,27 @@ function pagDaFare() {
         el("b", {}, a.titolo.replace(/^Scegliere l'offerta: /, "")), el("small", { class: a.critico ? "r" : "" }, [nomeNave(a.nave), a.dettaglio, a.giorni ? `${a.giorni} gg` : "", a.critico || ""].filter(Boolean).join(" · ")))))]));
 }
 
+// festivi (31/12/2026): d'Italia e del paese in cui ogni nave si trova o arriva, come nell'agenda del PC
+function festiviGiorno(d) {
+  const F = (S.flotta && S.flotta.festivi) || { paesi: {}, navi: {} }, out = [];
+  const it = ((F.paesi || {}).IT || {})[d];
+  if (it) out.push({ testo: `Festivo in Italia: ${it}` });
+  for (const nave of ORDINE) {
+    const T = (F.navi || {})[nave] || [];
+    const tr = T.find(x => x.dal && x.dal <= d && (x.al ? d <= x.al : x.stato === "in_corso" || d === x.dal))
+      || T.filter(x => x.dal && x.dal > d).sort((a, b) => a.dal.localeCompare(b.dal))[0];
+    const nm = tr && tr.iso !== "IT" ? ((F.paesi || {})[tr.iso] || {})[d] : null;
+    if (nm) out.push({ nave, testo: `Festivo in ${tr.paese} (${tr.porto}): ${nm}` });
+  }
+  return out;
+}
 function pagAgenda() {
   const giorni = (S.oggi && S.oggi.agenda) || [];
   mostra(el("button", { class: "su", onclick: () => history.back() }, "‹ Oggi"), el("h1", { class: "titolo", style: { fontSize: "24px" } }, "Agenda"),
-    giorni.map(g => g.voci.length ? [el("div", { class: "gruppo" }, capit(new Date(g.data + "T12:00:00").toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }))),
-      el("div", { class: "card" }, el("ul", { class: "elenco" }, g.voci.map(v => el("li", {}, el("span", {}, v.nave ? el("i", { class: "pal", style: { "--c": `var(--${v.nave})`, marginRight: "6px" } }) : "", v.titolo,
-        v.dettaglio ? el("small", {}, v.dettaglio) : ""), el("span", { class: "p" }, v.ora || "")))))] : ""));
+    giorni.map(g => g.voci.length || festiviGiorno(g.data).length ? [el("div", { class: "gruppo" }, capit(new Date(g.data + "T12:00:00").toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }))),
+      festiviGiorno(g.data).map(f => el("div", { class: "fest" }, f.nave ? el("i", { class: "pal", style: { "--c": `var(--${f.nave})`, marginRight: "6px" } }) : "", f.testo)),
+      g.voci.length ? el("div", { class: "card" }, el("ul", { class: "elenco" }, g.voci.map(v => el("li", {}, el("span", {}, v.nave ? el("i", { class: "pal", style: { "--c": `var(--${v.nave})`, marginRight: "6px" } }) : "", v.titolo,
+        v.dettaglio ? el("small", {}, v.dettaglio) : ""), el("span", { class: "p" }, v.ora || ""))))) : ""] : ""));
 }
 
 
@@ -457,6 +496,7 @@ function pagOfferta(chiave) {
       el("h1", { class: "titolo", style: { fontSize: "23px" } }, `${titolo(c.descrizione || "Offerte")}: ${O.length === 1 ? "1 offerta" : plur(O.length, "offerta", "offerte")}`)),
     el("div", { class: "card" },
       el("small", {}, [c.righe ? plur(c.righe, "riga", "righe") : "", c.consegna_richiesta ? `consegna richiesta ${dm(c.consegna_richiesta)}` : "", a.sopra_po ? `${plur(a.sopra_po, "riga", "righe")} sopra l'ultimo PO` : ""].filter(Boolean).join(" · ")),
+      c.piano ? el("ul", { class: "elenco" }, rigaPiano(c.piano)) : "",
       O.length ? O.map((o, i) => el("div", { class: "off" },
         el("span", {}, el("b", {}, nomeBreve(o.fornitore)),
           el("small", {}, [o.quotate != null && o.righe ? `${o.quotate} su ${o.righe} righe` : "", o.tempo || "consegna non indicata", o.paese ? `da ${o.paese}` : "",
@@ -638,7 +678,7 @@ function ctxContatto(c) {
     if (x.s.eta && gg(x.s.eta) > 0) quando.push({ k: "arrivo", testo: `All'arrivo a ${x.s.porto}`, scadenza: x.s.eta.slice(0, 10), quando: "evento", evento: { tipo: "arrivo", scalo: x.id, etichetta: `all'arrivo a ${x.s.porto}` } });
   }
   return { rif: { tipo: "contatto", chiave: c.chiave, titolo: `${c.nome}${c.citta ? ", " + c.citta : ""}${x ? " · " + nomeNave(x.nave) : ""}`,
-    sotto: x ? [x.s.eta ? `arrivo ${dm(x.s.eta)}` : "", x.daPortare ? `${x.n.ok} consegne su ${x.daPortare} in agenzia` : ""].filter(Boolean).join(" · ") : [c.contatto, c.telefono].filter(Boolean).join(" · "),
+    sotto: x ? [x.s.eta ? `arrivo ${dm(x.s.eta)}` : "", x.daPortare ? `${x.n.ok} consegne su ${x.daPortare} coperte` : ""].filter(Boolean).join(" · ") : [c.contatto, c.telefono].filter(Boolean).join(" · "),
     link: `#/contatto/${encodeURIComponent(c.chiave)}`, scalo: x ? x.id : null }, nave: x ? x.nave : null, pratica: null, verbi, quando };
 }
 const dedup = L => L.filter((x, i) => L.findIndex(y => y.v === x.v) === i);
