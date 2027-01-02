@@ -2,6 +2,7 @@
 // - md.telefono: dati calcolati dal programma del PC ogni 5 minuti (navi, scali, consegne, azioni, certificati, agenda, rubrica);
 // - md.todo: letti e scritti in tempo reale (si crea un to-do, si chiude un to-do; nient'altro);
 // - md.posta_azioni: email che aspettano risposta, lette in tempo reale; dal telefono si segnano solo "fatte" (30/12/2026).
+// - md.telefono_scelte (02/01/2027): "in mano a…" e "Serve a bordo per" dal telefono; il PC le applica con le regole di Procurement.
 // Nessun dato nel codice: nomi, contatti e numeri arrivano solo da Supabase dopo il login.
 "use strict";
 
@@ -10,7 +11,8 @@ const sb = supabase.createClient(MD_CONFIG.url, MD_CONFIG.chiave, {
   auth: { storageKey: "plancia-telefono", persistSession: true, autoRefreshToken: true },
 });
 
-const S = { base: null, flotta: null, oggi: null, rubrica: null, aggiornato: null, todo: [], posta: [], caricato: 0 };
+const S = { base: null, flotta: null, oggi: null, rubrica: null, aggiornato: null, todo: [], posta: [], scelte: [], caricato: 0 };
+const COL_SCELTE = "id,tipo,dati,stato,motivo,creato_il,applicata_il";
 const COL_POSTA = "id,casella,link,da,nome,oggetto,ricevuta,nave,pratica,cosa_chiede,citazione,citazione_ok,lingua,scelte,diretta";
 const ORDINE = ["MDT", "MLG", "PEP", "NOR", "VEGA"];
 const $ = id => document.getElementById(id);
@@ -53,18 +55,20 @@ const ora = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.g
 
 // ---------- dati ----------
 async function caricaTutto() {
-  const [t, po, td] = await Promise.all([
+  const [t, po, td, sc] = await Promise.all([
     sb.from("telefono").select("sezione,dati,aggiornato_il"),
     sb.from("posta_azioni").select(COL_POSTA).eq("stato", "aperta").order("ricevuta", { ascending: false }).limit(40),
     sb.from("todo").select("id,testo,nave,pratica,scadenza,fatto,fatto_il,origine,ricorrenza,rif,verbo,quando,evento,creato_il,priorita,outlook_id")
       .eq("eliminato", false).or(`fatto.eq.false,fatto_il.gte.${new Date(Date.now() - 864e5).toISOString()}`)
       .order("scadenza", { ascending: true, nullsFirst: false }).limit(1000),
+    sb.from("telefono_scelte").select(COL_SCELTE).gte("creato_il", new Date(Date.now() - 3 * 864e5).toISOString()).order("creato_il").limit(200),
   ]);
   if (t.error) throw t.error;
   if (td.error) throw td.error;
   for (const r of t.data) { S[r.sezione] = r.dati; if (!S.aggiornato || r.aggiornato_il > S.aggiornato) S.aggiornato = r.aggiornato_il; }
   S.todo = td.data || [];
   S.posta = po.error ? S.posta : (po.data || []);
+  S.scelte = sc.error ? S.scelte : (sc.data || []);
   S.caricato = Date.now();
   modello();
 }
@@ -77,6 +81,11 @@ async function ricaricaTodo() {
 
 // ---------- modello (stesse regole del Radar e di "Tutte le navi" del PC) ----------
 const M = { navi: {}, scali: [] };
+// scelte dal telefono (02/01/2027): "in attesa del PC" finché il PC non le applica e non rifà i dati del telefono
+const inAttesa = x => x.stato === "in_attesa" || (x.stato === "applicata" && (!S.aggiornato || x.applicata_il > S.aggiornato));
+const rifiutata = x => x.stato === "rifiutata" && Date.now() - new Date(x.applicata_il || x.creato_il) < 864e5;
+const tocca = (v, x) => (v.id != null && x.id != null && String(v.id) === String(x.id)) || (v.pratica && (v.pratica === x.pratica || (x.scalo && v.pratica === x.scalo.dal_po)));
+const presaAttesa = x => S.scelte.slice().reverse().find(s => s.tipo === "presa" && inAttesa(s) && ((s.dati || {}).voci || []).some(v => tocca(v, x))) || null;
 function modello() {
   const F = S.flotta || { arrivi: [], spedizioni: [], noon: {}, certificati: [], certificati_navi: [] };
   const sped = F.spedizioni || [];
@@ -92,13 +101,14 @@ function modello() {
       const its = sped.filter(x => x.nave === nave && x.scalo && x.scalo.id === s.id).map(x => {
         const prev = gg(x.arrivo_previsto); let k;
         if (x.fase === "a_bordo") k = "onb";
+        else if (presaAttesa(x)) k = "att";
         else if (x.fase === "agenzia" || (x.presa_in_carico && x.scalo.confermato)) k = "ok";
         else if (x.fase === "problema") k = "late";
         else if (prev != null && tetto != null) k = prev <= tetto ? "nd" : "late";
         else k = lim != null && lim <= 2 ? "risk" : "nd";
         return { s: x, k };
       });
-      const n = { ok: 0, risk: 0, late: 0, nd: 0, onb: 0 }; its.forEach(x => n[x.k]++);
+      const n = { ok: 0, risk: 0, late: 0, nd: 0, onb: 0, att: 0 }; its.forEach(x => n[x.k]++);
       M.scali.push({ id: s.id, s, nave, eta, etb, ia, lim, its, n, daPortare: its.length - n.onb });
     }
   }
@@ -127,7 +137,7 @@ function modello() {
     let passo;
     if (call && call.daPortare && call.n.late) passo = { t: "r", testo: `${plur(call.n.late, "consegna", "consegne")} ` + (call.lim != null && call.lim < 0 ? "oltre il limite" : "non in tempo") + ` per ${call.s.porto}`, sotto: dopo ? `sposta a ${dopo.s.porto}${dopo.s.eta ? " (" + dm(dopo.s.eta) + ")" : ""} o avvisa l'agenzia` : "avvisa l'agenzia o anticipa con il fornitore" };
     else if (fwOl) passo = { t: "r", testo: `${fwOl.nome} in riserva, circa ${fwOl.giorni_mare ?? fwOl.giorni} giorni`, sotto: "chiedi alla nave quando e dove" };
-    else if (call && call.daPortare && call.n.risk) passo = { t: "a", testo: `${plur(call.n.risk, "consegna", "consegne")} da confermare per ${call.s.porto}`, sotto: "limite vicino o passato: conferma in Procurement in mano a chi è la merce" };
+    else if (call && call.daPortare && call.n.risk) passo = { t: "a", testo: `${plur(call.n.risk, "consegna", "consegne")} da confermare per ${call.s.porto}`, sotto: "limite vicino o passato: conferma in mano a chi è la merce" };
     else if (!call && senza) passo = { t: "a", testo: `${plur(senza, "consegna aspetta", "consegne aspettano")} uno scalo`, sotto: "imposta il prossimo scalo dal PC" };
     else if (noonOld) passo = { t: "a", testo: `Ultimo noon di ${q.giorni_fa} giorni fa`, sotto: "chiedilo alla nave" };
     else if (call && !call.s.confermato) passo = { t: "g", testo: `${call.s.porto}: porto e date da confermare`, sotto: "letti dalle email" };
@@ -183,7 +193,7 @@ function avvisoPC() {
   const min = Math.round((Date.now() - new Date(S.aggiornato)) / 60000), d = new Date(S.aggiornato);
   if (min <= 30) return "";
   const t = `${pad(d.getHours())}:${pad(d.getMinutes())}` + (d.toDateString() === new Date().toDateString() ? "" : ` del ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`);
-  return el("div", { class: "avviso" }, `Il PC dell'ufficio non aggiorna dalle ${t}. Navi, offerte e certificati sono fermi a quell'ora; to-do e "Fatto" sulle email si salvano comunque.`);
+  return el("div", { class: "avviso" }, `Il PC dell'ufficio non aggiorna dalle ${t}. Navi, offerte e certificati sono fermi a quell'ora; to-do e "Fatto" sulle email si salvano comunque, le conferme su consegne e scali aspettano che il PC si riaccenda.`);
 }
 function fresco() {
   if (!S.aggiornato) return el("span", { class: "fresco vecchio" }, "dati del PC non ancora arrivati");
@@ -258,8 +268,10 @@ function pagNave(s) {
     c ? el("div", { class: "card" }, el("small", {}, c === n.ora ? "Scalo in corso" : "Prossimo scalo"),
       el("b", {}, `${c.s.porto}, ` + (c === n.ora && c.s.etb && c.etb > 0 ? `ormeggio ${dm(c.s.etb)}` : c.s.eta ? `arrivo ${dm(c.s.eta)}` : "date non indicate")),
       c.lim != null ? el("small", { class: c.lim < 0 ? "r" : "" }, `limite consegne ${dm(limiteData(c))}` + (c.lim < 0 ? " superato" : `, ${quandoG(c.lim)}`) + (c.s.limite_consegne ? "" : " (stimato)")) : "",
-      c.daPortare ? [el("div", { class: "barra" }, ["ok", "nd", "risk", "late"].map(k => c.n[k] ? el("i", { style: { width: `${c.n[k] / c.daPortare * 100}%`, background: { ok: "var(--bene)", risk: "var(--attesa)", nd: "#7fa6e8", late: "var(--allarme)" }[k] } }) : "")),
-        el("small", {}, [c.n.late ? `${c.n.late} non in tempo` : "", `${c.n.ok} coperte su ${c.daPortare}`, c.n.risk ? `${c.n.risk} da confermare` : "", c.n.nd ? `${c.n.nd} pianificate` : ""].filter(Boolean).join(" · "))] : el("small", {}, "nessuna consegna per questo scalo"),
+      c.daPortare ? [el("div", { class: "barra" }, ["ok", "att", "nd", "risk", "late"].map(k => c.n[k] ? el("i", { style: { width: `${c.n[k] / c.daPortare * 100}%`, background: { ok: "var(--bene)", risk: "var(--attesa)", nd: "#7fa6e8", late: "var(--allarme)", att: "repeating-linear-gradient(45deg, #7fa6e8 0 4px, #d3e0f7 4px 8px)" }[k] } }) : "")),
+        el("small", {}, [c.n.late ? `${c.n.late} non in tempo` : "", `${c.n.ok} coperte su ${c.daPortare}`, c.n.risk ? `${c.n.risk} da confermare` : "", c.n.nd ? `${c.n.nd} pianificate` : "", c.n.att ? `${c.n.att} in attesa del PC` : ""].filter(Boolean).join(" · ")),
+        rifiutiPresa(c),
+        c.its.some(x => x.k !== "onb" && x.s.scalo.confermato) ? el("div", { class: "az" }, el("button", { class: "btn piccolo blu", type: "button", onclick: () => foglioPresa(c) }, "Conferma in mano a…")) : ""] : el("small", {}, "nessuna consegna per questo scalo"),
       n.dopo ? el("small", {}, `poi ${n.dopo.s.porto}${n.dopo.s.eta ? ", arrivo " + dm(n.dopo.s.eta) : ""}`) : "",
       c.s.confermato ? "" : el("small", { class: "a" }, "porto e date letti dalle email, da confermare")) : el("div", { class: "card" }, el("small", {}, "Prossimo scalo"), el("b", {}, "Nessun viaggio impostato"), n.senza ? el("small", { class: "a" }, `${plur(n.senza, "consegna aspetta", "consegne aspettano")} uno scalo`) : ""),
     c && c.s.agente ? el(ag ? "a" : "div", { class: "card", href: ag ? `#/contatto/${encodeURIComponent(ag.chiave)}` : null }, el("small", {}, "Agenzia"), el("b", {}, ag ? ag.nome : c.s.agente),
@@ -280,18 +292,134 @@ function pagNave(s) {
 const VERD = { comodo: ["v", "comodo"], stretto: ["a", "stretto"], non_ce_la_fa: ["r", "non ce la fa"], limite_non_noto: ["", "limite non noto"], da_definire: ["", "da definire"], scalo_tolto: ["r", "scalo tolto"] };
 const ORD_VERD = { non_ce_la_fa: 0, stretto: 1, scalo_tolto: 2, limite_non_noto: 3, da_definire: 4, comodo: 5 };
 const pianiNave = s => ((S.flotta && S.flotta.piani) || []).filter(p => p.nave === s).sort((a, b) => (ORD_VERD[a.verdetto] ?? 9) - (ORD_VERD[b.verdetto] ?? 9));
-function rigaPiano(p) {
+function rigaPiano(p, tocco) {
   const [c, t] = VERD[p.verdetto] || ["", p.verdetto];
   const porto = p.porto || (p.dopo_porto ? `dopo ${p.dopo_porto}` : "");
-  return el("li", {}, el("span", {}, titolo(p.descrizione || breve(p.richiesta)),
+  return el("li", { class: tocco ? "tocca" : null, role: tocco ? "button" : null, tabindex: tocco ? "0" : null, onclick: tocco || null }, el("span", {}, titolo(p.descrizione || breve(p.richiesta)),
       el("small", {}, [`${breve(p.richiesta).replace(/^[A-Z]+-/, "")} · per ${porto}`, p.limite ? `limite ${dm(p.limite)}` : "", p.arrivo ? `arrivo ${dm(p.arrivo)}${p.reali ? " (offerta)" : ""}` : "",
         p.ordina_entro && ["stretto", "comodo"].includes(p.verdetto) ? `ordina entro ${dm(p.ordina_entro)}` : ""].filter(Boolean).join(" · "))),
     el("b", { class: c }, t));
 }
+const numRq = n => breve(n).replace(/^[A-Z]+-/, "");
+const richiesteNave = s => ((S.flotta && S.flotta.richieste) || []).filter(r => r.nave === s);
+const portoScalo = id => ((M.scali.find(c => c.id === id) || {}).s || {}).porto || "scalo";
+// ultima scelta "Serve a bordo per" mandata dal telefono per ogni richiesta, se ancora da mostrare
+function scelteServe(s) {
+  const out = {};
+  S.scelte.filter(x => x.tipo === "shpr_scalo" && (x.dati || {}).nave === s).forEach(x => { out[x.dati.richiesta] = x; });
+  return Object.values(out).filter(x => inAttesa(x) || rifiutata(x));
+}
 function cardPiani(s) {
-  const P = pianiNave(s);
-  return P.length ? el("div", { class: "card" }, el("small", {}, "Richieste per gli scali"), el("ul", { class: "elenco" }, P.slice(0, 8).map(rigaPiano)),
-    el("small", {}, "Lo scalo si segna sul PC (Serve a bordo per, nella richiesta).")) : "";
+  const P = pianiNave(s), pend = scelteServe(s), pendRq = new Set(pend.map(x => x.dati.richiesta));
+  const R = richiesteNave(s);
+  const riga = x => { const d = x.dati, r = R.find(y => y.numero === d.richiesta) || {};
+    const dove = d.scalo_id ? `per ${d.porto || portoScalo(d.scalo_id)}` : d.dopo_scalo_id ? `il prossimo dopo ${d.porto || portoScalo(d.dopo_scalo_id)}` : "scalo tolto";
+    return el("li", {}, el("span", {}, titolo(r.descrizione || numRq(d.richiesta)), el("small", {}, `${numRq(d.richiesta)} · ${dove}` + (inAttesa(x) && (d.scalo_id || d.dopo_scalo_id) ? " · il PC calcola il verdetto" : "")),
+        rifiutata(x) ? el("span", { class: "rifiuto" }, `Il PC non l'ha salvata: ${x.motivo || "motivo non indicato"}.`) : ""),
+      rifiutata(x) ? el("b", { class: "r" }, "non salvata") : el("span", { class: "attesa-tag" }, "in attesa del PC")); };
+  const vis = P.filter(p => !pendRq.has(p.richiesta));
+  return el("div", { class: "card" }, el("small", {}, "Richieste per gli scali"),
+    vis.length || pend.length ? el("ul", { class: "elenco" }, pend.map(riga), vis.slice(0, 10).map(p => rigaPiano(p, () => foglioServe(s, p.richiesta)))) : el("b", { style: { fontSize: "14px", fontWeight: 600 } }, "Nessuna richiesta con lo scalo segnato"),
+    R.length ? el("div", { class: "az" }, el("button", { class: "btn piccolo", type: "button", onclick: () => foglioServe(s) }, "+ Segna una richiesta")) : "",
+    vis.length ? el("small", { style: { marginTop: "6px" } }, "Tocca una riga per cambiare o togliere lo scalo.") : "");
+}
+
+// ---------- scelte dal telefono: il PC le applica (02/01/2027) ----------
+async function mandaScelta(tipo, dati) {
+  const { data, error } = await sb.from("telefono_scelte").insert({ tipo, dati }).select(COL_SCELTE).single();
+  if (error) { alert("Non mandata: " + error.message); return false; }
+  S.scelte.push(data); modello();
+  return true;
+}
+const PRESA_NOME = { agenzia: "Agenzia", dogana: "Dogana", hub: "Hub", corriere: "Corriere", fornitore_porto: "Fornitore nel porto" };
+const oraDi = t => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function rifiutiPresa(c) {
+  const L = S.scelte.filter(x => x.tipo === "presa" && String((x.dati || {}).scalo_id) === String(c.id) && Date.now() - new Date(x.applicata_il || x.creato_il) < 864e5
+    && (x.stato === "rifiutata" || (x.stato === "applicata" && /non salvate/.test(x.motivo || ""))));
+  return L.map(x => el("div", { class: "rifiuto" }, `Conferma delle ${oraDi(x.creato_il)}: ` + (x.stato === "rifiutata" ? `il PC non l'ha salvata (${x.motivo || "motivo non indicato"}).` : `${x.motivo}.`)));
+}
+function foglioPresa(c) {
+  const f = $("foglio"), chiudi = () => { f.hidden = true; f.replaceChildren(); };
+  const chiave = x => x.s.id != null ? "i" + x.s.id : "p" + x.s.pratica;
+  // prima quelle da fare (da confermare, non in tempo, pianificate), poi in attesa e coperte, in fondo quelle senza scalo deciso
+  const rango = x => x.s.scalo.confermato ? ({ risk: 0, late: 0, nd: 1, att: 2, ok: 3 }[x.k] ?? 3) : 4;
+  const L = c.its.filter(x => x.k !== "onb").sort((a, b) => rango(a) - rango(b));
+  const sel = new Set(L.filter(x => x.s.scalo.confermato && ["risk", "nd", "late"].includes(x.k)).map(chiave));
+  const ST = { ok: ["v", "coperta"], risk: ["a", "da confermare"], nd: ["", "pianificata"], late: ["r", "non in tempo"], att: ["", "in attesa del PC"] };
+  const manda = async presa => {
+    const scelti = L.filter(x => sel.has(chiave(x)));
+    if (!scelti.length) return;
+    const voci = [], visti = new Set();
+    scelti.forEach(x => { const v = x.s.scalo.dal_po ? { pratica: x.s.scalo.dal_po } : { id: x.s.id, pratica: x.s.pratica };
+      const k = v.pratica + "|" + (v.id ?? ""); if (!visti.has(k)) { visti.add(k); voci.push(v); } });
+    f.querySelectorAll("button").forEach(b => { b.disabled = true; });
+    if (await mandaScelta("presa", { nave: c.nave, scalo_id: c.id, porto: c.s.porto, presa, voci })) { chiudi(); vai(); }
+    else f.querySelectorAll("button").forEach(b => { b.disabled = false; });
+  };
+  const disegna = () => {
+    const scelti = L.filter(x => sel.has(chiave(x)));
+    f.replaceChildren(el("div", { class: "sheet", role: "dialog", "aria-label": "In mano a chi", onclick: e => e.stopPropagation() },
+      el("div", { class: "maniglia" }),
+      el("div", { class: "sh-testa" }, el("h2", {}, "In mano a chi?"), el("button", { type: "button", onclick: chiudi }, "Annulla")),
+      el("div", { class: "sh-rif", style: { "--c": `var(--${c.nave})` } }, el("i", { class: "pal" }), el("span", {}, `${c.s.porto} · ${nomeNave(c.nave)}`),
+        el("small", {}, c.lim != null ? `limite consegne ${dm(limiteData(c))}` : "limite consegne non noto")),
+      el("div", { class: "etich" }, `Consegne (${plur(scelti.length, "scelta", "scelte")})`),
+      L.map(x => { const ok = x.s.scalo.confermato, k = chiave(x), [cl, t] = ok ? ST[x.k] || ["", ""] : ["", "scalo da decidere"];
+        return el("button", { type: "button", class: "cons" + (sel.has(k) ? " on" : "") + (ok ? "" : " off"), disabled: !ok, "aria-pressed": sel.has(k) ? "true" : "false",
+            onclick: () => { sel.has(k) ? sel.delete(k) : sel.add(k); disegna(); } },
+          el("span", { class: "sc" }, sel.has(k) ? "✓" : ""), el("span", { class: "cn" }, [breve(x.s.pratica).replace(/^[A-Z]+-HQ/, ""), nomeBreve(x.s.fornitore)].filter(Boolean).join(" · ")),
+          el("span", { class: "st " + cl }, t + (x.k === "ok" && x.s.presa_in_carico ? ` (${(PRESA_NOME[x.s.presa_in_carico] || "").toLowerCase()})` : "")),
+          el("small", {}, !ok ? "lo scalo si decide in Procurement, sul PC" : [titolo(x.s.descrizione || ""), x.s.scalo.dal_po ? `la conferma va sul ${breve(x.s.scalo.dal_po).replace(/^[A-Z]+-HQ/, "")}` : ""].filter(Boolean).join(" · "))); }),
+      el("div", { class: "etich" }, "La merce è in mano a"),
+      el("div", { class: "scelte5" }, Object.entries(PRESA_NOME).map(([v, t]) => el("button", { class: "btn", type: "button", disabled: !scelti.length, onclick: () => manda(v) }, t))),
+      scelti.some(x => x.s.presa_in_carico) ? el("button", { class: "verbo rosso", type: "button", onclick: () => manda(null) }, "Togli la conferma", el("small", {}, "torna pianificata")) : "",
+      el("div", { class: "nota-sh" }, "Il PC la applica entro circa un minuto, se è acceso. Fino ad allora la consegna resta \"in attesa del PC\".")));
+  };
+  f.onclick = chiudi; f.hidden = false; disegna();
+}
+function foglioServe(s, numero) {
+  const f = $("foglio"), chiudi = () => { f.hidden = true; f.replaceChildren(); };
+  const R = richiesteNave(s).slice().sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
+  const st = { rq: numero || null, scelta: null, cerca: "", libera: !numero };
+  const scali = M.scali.filter(c => c.nave === s && !c.s.da_aggiornare && (c.ia == null || c.ia >= -1)).sort((x, y) => (x.ia ?? 9999) - (y.ia ?? 9999));
+  const ultimo = scali[scali.length - 1];
+  const lista = el("div", { class: "verbi" });
+  const disegnaLista = () => {
+    const q = norm(st.cerca), V = R.filter(r => !q || norm(r.descrizione).includes(q) || norm(r.numero).includes(q)).slice(0, 25);
+    lista.replaceChildren(...(V.length ? V.map(r => el("button", { type: "button", class: "rq" + (st.rq === r.numero ? " on" : ""), onclick: () => { st.rq = r.numero; st.scelta = null; disegna(); } },
+      el("b", {}, titolo(r.descrizione || numRq(r.numero))), el("span", { class: "p" }, numRq(r.numero)),
+      el("small", {}, [r.data ? `del ${dm(r.data)}` : "", r.po ? `${plur(r.po, "PO già fatto", "PO già fatti")}` : "", r.scalo_id ? `ora per ${portoScalo(r.scalo_id)}` : r.dopo_scalo_id ? `ora il prossimo dopo ${portoScalo(r.dopo_scalo_id)}` : ""].filter(Boolean).join(" · ")))) : [el("small", {}, "Nessuna richiesta aperta con questo testo.")]));
+  };
+  const manda = async () => {
+    const r = R.find(x => x.numero === st.rq), o = st.scelta;
+    if (!r || !o) return;
+    const b = f.querySelector(".aggiungi"); b.disabled = true;
+    if (await mandaScelta("shpr_scalo", { nave: s, richiesta: r.numero, scalo_id: o.scalo_id || null, dopo_scalo_id: o.dopo_scalo_id || null, porto: o.porto || null })) { chiudi(); vai(); }
+    else b.disabled = false;
+  };
+  const disegna = () => {
+    const r = R.find(x => x.numero === st.rq);
+    const opz = [...scali.map(c => ({ scalo_id: c.id, porto: c.s.porto, sotto: [c.s.eta ? `arrivo ${dm(c.s.eta)}` : "date non indicate", c.lim != null ? `limite ${dm(limiteData(c))}` : ""].filter(Boolean).join(" · ") })),
+      ultimo ? { dopo_scalo_id: ultimo.id, porto: ultimo.s.porto, testo: `Il prossimo dopo ${ultimo.s.porto}`, sotto: "quando sarà impostato" } : null,
+      r && (r.scalo_id || r.dopo_scalo_id) ? { togli: true, testo: "Togli lo scalo", sotto: "la richiesta torna senza scalo" } : null].filter(Boolean);
+    const uguale = o => o && st.scelta && o.scalo_id === st.scelta.scalo_id && o.dopo_scalo_id === st.scelta.dopo_scalo_id && !!o.togli === !!st.scelta.togli;
+    f.replaceChildren(el("div", { class: "sheet", role: "dialog", "aria-label": "Serve a bordo per", onclick: e => e.stopPropagation() },
+      el("div", { class: "maniglia" }),
+      el("div", { class: "sh-testa" }, el("h2", {}, "Serve a bordo per"), el("button", { type: "button", onclick: chiudi }, "Annulla")),
+      st.libera && !r ? [el("div", { class: "etich" }, `Richiesta (${plur(R.length, "aperta", "aperte")})`),
+        el("input", { class: "cerca-in", type: "search", placeholder: "Cerca per numero o descrizione", value: st.cerca, oninput: e => { st.cerca = e.target.value; disegnaLista(); } }), lista]
+        : r ? el("div", { class: "sh-rif", style: { "--c": `var(--${s})` } }, el("i", { class: "pal" }), el("span", {}, titolo(r.descrizione || numRq(r.numero))),
+          st.libera ? el("button", { type: "button", onclick: () => { st.rq = null; st.scelta = null; disegna(); } }, "Cambia") : "",
+          el("small", {}, [numRq(r.numero), nomeNave(s), r.po ? plur(r.po, "PO già fatto", "PO già fatti") : ""].filter(Boolean).join(" · "))) : "",
+      r ? [el("div", { class: "etich" }, "Scalo"),
+        scali.length ? "" : el("small", {}, "Nessuno scalo impostato per questa nave: impostalo dal PC."),
+        el("div", { class: "verbi" }, opz.map(o => el("button", { type: "button", class: "verbo" + (uguale(o) ? " on" : "") + (o.togli ? " rosso" : ""), onclick: () => { st.scelta = o; disegna(); } }, o.testo || o.porto, el("small", {}, o.sotto)))),
+        st.scelta && !st.scelta.togli && r.po ? el("div", { class: "avv-po" }, `Questa richiesta ha già ${plur(r.po, "PO", "PO")}: quelli senza scalo deciso prendono ${st.scelta.scalo_id ? st.scelta.porto : "lo scalo scelto"}, come pianificato.`) : "",
+        el("button", { class: "btn blu aggiungi", type: "button", disabled: !st.scelta, onclick: manda }, !st.scelta ? "Scegli lo scalo" : st.scelta.togli ? "Togli lo scalo" : st.scelta.scalo_id ? `Segna per ${st.scelta.porto}` : `Segna: il prossimo dopo ${st.scelta.porto}`)] : "",
+      el("div", { class: "nota-sh" }, "Il PC la applica entro circa un minuto, se è acceso. Il verdetto (comodo, stretto, non ce la fa) lo calcola il PC con i tempi storici.")));
+    if (st.libera && !r) disegnaLista();
+  };
+  f.onclick = chiudi; f.hidden = false; disegna();
 }
 
 function pagAzione(chiave) {
@@ -496,7 +624,8 @@ function pagOfferta(chiave) {
       el("h1", { class: "titolo", style: { fontSize: "23px" } }, `${titolo(c.descrizione || "Offerte")}: ${O.length === 1 ? "1 offerta" : plur(O.length, "offerta", "offerte")}`)),
     el("div", { class: "card" },
       el("small", {}, [c.righe ? plur(c.righe, "riga", "righe") : "", c.consegna_richiesta ? `consegna richiesta ${dm(c.consegna_richiesta)}` : "", a.sopra_po ? `${plur(a.sopra_po, "riga", "righe")} sopra l'ultimo PO` : ""].filter(Boolean).join(" · ")),
-      c.piano ? el("ul", { class: "elenco" }, rigaPiano(c.piano)) : "",
+      c.piano ? el("ul", { class: "elenco" }, rigaPiano(c.piano, () => foglioServe(a.nave, pr))) : /-SHPR-/.test(pr || "") && richiesteNave(a.nave).some(r => r.numero === pr)
+        ? el("div", { class: "az" }, el("button", { class: "btn piccolo", type: "button", onclick: () => foglioServe(a.nave, pr) }, "Segna per quale scalo serve")) : "",
       O.length ? O.map((o, i) => el("div", { class: "off" },
         el("span", {}, el("b", {}, nomeBreve(o.fornitore)),
           el("small", {}, [o.quotate != null && o.righe ? `${o.quotate} su ${o.righe} righe` : "", o.tempo || "consegna non indicata", o.paese ? `da ${o.paese}` : "",
